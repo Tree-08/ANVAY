@@ -1,0 +1,8 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer
+invoice,INV-201,Narmada Ceramics,Harbor Imports,USD,12000.00,2026-08-05,SB-801,,
+bill,SB-801,,,,,,,INV-201,
+invoice,INV-202,Narmada Ceramics,Harbor Imports,USD,18000.00,2026-08-05,SB-802,,
+bill,SB-802,,,,,,,INV-202,
+invoice,INV-203,Narmada Ceramics,Harbor Imports,USD,30000.00,2026-08-05,SB-803,,
+bill,SB-803,,,,,,,INV-203,
+receipt,PAY-902,Narmada Ceramics,,USD,30000.00,2026-09-12,,,Harbor Imports

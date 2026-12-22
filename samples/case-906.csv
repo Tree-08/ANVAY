@@ -1,0 +1,9 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer,receipt,allocations
+invoice,INV-601,Veda Engineering,Pacific Tools,USD,10000.00,2026-08-05,SB-1201,,,,
+bill,SB-1201,,,,,,,INV-601,,,
+invoice,INV-602,Veda Engineering,Pacific Tools,USD,20000.00,2026-08-05,SB-1202,,,,
+bill,SB-1202,,,,,,,INV-602,,,
+receipt,PAY-906,Veda Engineering,,USD,12000.00,2026-09-12,,,Pacific Tools,,
+advice,RA-906-0,,,USD,12000,,,INV-601|INV-602,,PAY-906,INV-601=10000|INV-602=2000
+receipt,PAY-906B,Veda Engineering,,USD,18000.00,2026-09-12,,,Pacific Tools,,
+advice,RA-906-1,,,USD,18000,,,INV-602,,PAY-906B,INV-602=18000

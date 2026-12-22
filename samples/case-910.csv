@@ -1,0 +1,3 @@
+kind,id,exporter,buyer,currency,amount,date,bills,payer,refs
+invoice,INV-1001,Rajkot Castings,Beacon Industrial,USD,8400.00,2026-08-05,SB-1601,,
+receipt,PAY-910,Rajkot Castings,,USD,8400.00,2026-09-12,,Beacon Industrial,INV-1001

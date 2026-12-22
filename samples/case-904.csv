@@ -1,0 +1,5 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer
+invoice,INV-401,Aria Metals,Linden Works,USD,10000.00,2026-08-05,SB-1001,,
+bill,SB-1001,,,,,,,INV-401,
+receipt,PAY-904,Aria Metals,,USD,4000.00,2026-09-12,,INV-401,Linden Works
+receipt,PAY-904B,Aria Metals,,USD,6000.00,2026-09-12,,INV-401,Linden Works

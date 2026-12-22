@@ -1,0 +1,5 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer,receipt,base,rate,source
+invoice,INV-701,Surat Looms,Elbe Textil,EUR,1000.00,2026-08-05,SB-1301,,,,,,
+bill,SB-1301,,,,,,,INV-701,,,,,
+receipt,PAY-907,Surat Looms,,USD,1080.00,2026-09-12,,INV-701,Elbe Textil,,,,
+fx,FX-907,,,USD,,2026-09-12,,,,PAY-907,EUR,1.08,Fictional FX desk

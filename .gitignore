@@ -1,0 +1,12 @@
+.venv/
+.tools/
+node_modules/
+dist/
+local/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env*
+*.sqlite*
+test-results/
+.ruff_cache/

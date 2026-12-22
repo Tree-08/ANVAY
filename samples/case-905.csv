@@ -1,0 +1,4 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer
+invoice,INV-501,Indus Spices,Saffron Foods,USD,10000.00,2026-08-05,SB-1101,,
+bill,SB-1101,,,,,,,INV-501,
+receipt,PAY-905,Indus Spices,,USD,7500.00,2026-09-12,,INV-501,Saffron Foods

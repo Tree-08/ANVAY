@@ -1,0 +1,4 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer
+invoice,INV-801,Aarav Papers,Brookfield Paper,USD,5000.00,2026-08-05,SB-1401,,
+bill,SB-1401,,,,,,,INV-801,
+receipt,PAY-908,Aarav Papers,,USD,5200.00,2026-09-12,,INV-801,Brookfield Paper

@@ -1,0 +1,4 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer
+invoice,INV-301,Sutra Exports,Maple House,USD,1250.00,2026-08-05,SB-901,,
+bill,SB-901,,,,,,,INV-301,
+receipt,PAY-903,Sutra Exports,,USD,1250.00,2026-09-12,,INV-301,Maple House

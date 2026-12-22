@@ -1,0 +1,6 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer
+invoice,INV-1101,Dhara Stone,Nordic Design,USD,8000.00,2026-08-05,SB-1701,,
+bill,SB-1701,,,,,,,INV-1101,
+receipt,PAY-911,Dhara Stone,,USD,4000.00,2026-09-12,,INV-1101,Nordic Design
+receipt,PAY-911,Dhara Stone,,USD,4000.00,2026-09-12,,INV-1101,Nordic Design
+receipt,PAY-911B,Dhara Stone,,USD,4000.00,2026-09-12,,INV-1101,Nordic Design

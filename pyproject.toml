@@ -1,0 +1,15 @@
+[project]
+name = "anvay"
+version = "0.1.0"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+ "fastapi==0.121.3","uvicorn==0.38.0","pydantic==2.12.4","python-multipart==0.0.22",
+ "pypdf==6.6.2","reportlab==4.4.5","pillow==12.1.1"
+]
+[dependency-groups]
+dev = ["pytest==8.4.2","httpx==0.28.1","playwright==1.56.0"]
+ocr = ["rapidocr-onnxruntime==1.4.4","pypdfium2==5.1.0"]
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+

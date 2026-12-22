@@ -1,0 +1,4 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer
+invoice,INV-901,Patan Crafts,Bright Goods,USD,3600.00,2026-08-05,SB-1501,,
+bill,SB-1501,,,,,,,INV-901,
+receipt,PAY-909,Patan Crafts,,USD,3600.00,2026-09-12,,,Delta Freight

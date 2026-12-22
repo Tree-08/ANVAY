@@ -1,0 +1,8 @@
+kind,id,exporter,buyer,currency,amount,date,bills,refs,payer
+invoice,INV-101,Kesar Textiles,Meridian Trading,USD,12000.00,2026-08-05,SB-701,,
+bill,SB-701,,,,,,,INV-101,
+invoice,INV-102,Kesar Textiles,Meridian Trading,USD,18000.00,2026-08-05,SB-702,,
+bill,SB-702,,,,,,,INV-102,
+invoice,INV-103,Kesar Textiles,Meridian Trading,USD,20000.00,2026-08-05,SB-703,,
+bill,SB-703,,,,,,,INV-103,
+receipt,PAY-901,Kesar Textiles,,USD,49850.00,2026-09-12,,,Meridian Trading
