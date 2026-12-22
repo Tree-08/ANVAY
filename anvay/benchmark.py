@@ -4,13 +4,22 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from random import Random
 from time import perf_counter
+from decimal import Decimal, ROUND_HALF_UP
+from statistics import median
 import argparse, json, platform, os
 from .domain import normalize, party
-from .engine import reconcile, LIMIT, POOL
+from .engine import reconcile, BUNDLE, LIMIT, POOL
 from .fixtures import ROOT
 
 
-def generate(count, seed):
+CROWDS = (3000, 1500, 600, 60)
+
+
+def generate(count, seed, books=None):
+    """Create payments. books shares that many trading relationships between scenarios.
+
+    Without it every scenario gets its own buyer, which keeps each ledger tiny.
+    """
     rng = Random(seed)
     rows = []
     truth = {}
@@ -35,16 +44,22 @@ def generate(count, seed):
         "collision",
         "portfolio",
         "long_bundle",
+        "overpaid",
+        "overpaid_split",
+        "allocated",
+        "fx",
     ]
-    weights = [25, 13, 9, 10, 9, 6, 6, 7, 5, 5, 5, 3, 4]
+    weights = [25, 13, 9, 10, 9, 6, 6, 7, 5, 5, 5, 3, 4, 3, 2, 3, 3]
+    pairs = {"split", "overpaid_split", "allocated"}
     while len(truth) < count:
         scenario = rng.choices(categories, weights)[0]
-        if scenario == "split" and len(truth) + 2 > count:
+        if scenario in pairs and len(truth) + 2 > count:
             scenario = "direct"
         if scenario == "portfolio" and len(truth) + 5 > count:
             scenario = "direct"
-        exp = "Exports " + str(rng.randrange(120))
-        buyer = "Buyer " + opaque()
+        book = rng.randrange(books) if books else None
+        exp = "Exports " + str(rng.randrange(120) if book is None else book % 120)
+        buyer = "Buyer " + (opaque() if book is None else str(book))
         currency = rng.choice(["USD", "USD", "USD", "EUR", "GBP"])
         base = rng.choice(
             [
@@ -57,7 +72,6 @@ def generate(count, seed):
                 rng.randrange(150000, 4000000),
             ]
         )
-        day = rng.randrange(1, 26)
 
         def invoice(v):
             i, b = opaque(), opaque()
@@ -69,7 +83,7 @@ def generate(count, seed):
                         buyer=buyer,
                         exporter=exp,
                         currency=currency,
-                        date=f"2026-06-{day:02}",
+                        date=f"2026-{rng.randrange(3, 7):02}-{rng.randrange(1, 29):02}",
                         amount=val(v),
                         bills=b,
                     ),
@@ -78,7 +92,7 @@ def generate(count, seed):
             )
             return i
 
-        def payment(v, refs, expected, gap=False, allocation=None):
+        def payment(v, refs, expected, gap=False, allocation=None, paid=None):
             p = opaque()
             rows.append(
                 dict(
@@ -86,7 +100,7 @@ def generate(count, seed):
                     id=p,
                     payer=buyer,
                     exporter=exp,
-                    currency=currency,
+                    currency=paid or currency,
                     amount=val(v),
                     date=f"2026-07-{rng.randrange(1, 27):02}",
                     refs="|".join(refs),
@@ -114,6 +128,45 @@ def generate(count, seed):
         if scenario == "orphan":
             payment(base, [], [])
             continue
+        if scenario == "allocated":
+            # Two payments across two invoices, with the split stated by the buyer.
+            a, b = base * 2 // 5, base - base * 2 // 5
+            i, j = invoice(a), invoice(b)
+            part = b // 4
+            for split in ({i: a, j: part}, {j: b - part}):
+                total = sum(split.values())
+                p = payment(total, [], split, allocation=split)
+                rows.append(
+                    dict(
+                        kind="advice",
+                        id=opaque(),
+                        receipt=p,
+                        currency=currency,
+                        amount=val(total),
+                        refs="|".join(split),
+                        allocations="|".join(f"{k}={val(v)}" for k, v in split.items()),
+                    )
+                )
+            continue
+        if scenario == "fx":
+            currency = "EUR"
+            rate = f"1.{rng.randrange(500, 1500):04}"
+            i = invoice(base)
+            paid = int((Decimal(base) * Decimal(rate)).quantize(Decimal(1), ROUND_HALF_UP))
+            p = payment(paid, [i], [i], allocation={i: paid}, paid="USD")
+            rows.append(
+                dict(
+                    kind="fx",
+                    id=opaque(),
+                    receipt=p,
+                    currency="USD",
+                    base="EUR",
+                    rate=rate,
+                    date=rows[-1]["date"],
+                    source="Generated rate",
+                )
+            )
+            continue
         if scenario in ("ambiguous", "bundle"):
             a = base * 2 // 5
             pair = [invoice(a), invoice(base - a)]
@@ -140,6 +193,12 @@ def generate(count, seed):
             a = base // 3
             for v in (a, base - a):
                 payment(v, [i], [i], allocation={i: v})
+        elif scenario == "overpaid":
+            payment(base + rng.randrange(500, 50000), [i], [i], True, {i: base})
+        elif scenario == "overpaid_split":
+            a, extra = base // 3, rng.randrange(500, base // 4)
+            for v in (a, base - a + extra):
+                payment(v, [i], [i], True)
         elif scenario == "conflict":
             j = invoice(base)
             p = payment(base, [i], [])
@@ -196,57 +255,79 @@ def generate(count, seed):
 
 
 def partitions(rows):
+    """One case per exporter, counterparty and currency. FX payments stand alone."""
     groups = defaultdict(list)
     owner = {}
+    receipts = {e.id: e for e in rows if e.kind == "receipt"}
+    for e in rows:
+        if e.kind == "fx":
+            for k in (e.receipt, *receipts[e.receipt].refs):
+                owner[k] = ("fx", e.receipt)
     for e in rows:
         if e.kind in ("receipt", "invoice"):
-            k = party(e.exporter), party(e.buyer or e.payer), e.currency
+            k = owner.setdefault(
+                e.id, (party(e.exporter), party(e.buyer or e.payer), e.currency)
+            )
             groups[k].append(e)
-            owner[e.id] = k
     for e in rows:
-        if e.kind in ("receipt", "invoice"):
-            continue
-        groups[owner[e.receipt or e.refs[0]]].append(e)
-    return groups.values()
+        if e.kind not in ("receipt", "invoice"):
+            groups[owner[e.receipt or e.refs[0]]].append(e)
+    return list(groups.values())
 
 
-def run(rows, baseline=False):
+def run(books, baseline=False):
+    """Return invoices, cash, open balance flag and group number for each payment."""
     predictions = {}
-    for book in partitions(rows):
+    for number, book in enumerate(books):
         payments = [p for p in book if p.kind == "receipt"]
         if baseline:
             index = defaultdict(list)
             for i in book:
                 if i.kind == "invoice":
-                    index[i.amount].append(i.id)
+                    index[i.currency, i.amount].append(i.id)
             counts = Counter(p.amount for p in payments)
             for p in payments:
-                hits = index[p.amount]
+                hits = index[p.currency, p.amount]
                 if len(hits) == 1 and counts[p.amount] == 1:
-                    predictions[p.id] = (hits, {hits[0]: p.amount}, False)
+                    predictions[p.id] = (hits, {hits[0]: p.amount}, False, None)
         else:
-            result = reconcile(book)
-            for o in result["links"]:
+            links = reconcile(book)["links"]
+            # A difference belongs to everyone who paid towards the same invoices.
+            excess = {i for o in links if o["net"] > o["applied"] for i in o["refs"]}
+            for o in links:
                 predictions[o["receipt"]] = (
                     list(o["refs"]),
                     o["cash"],
-                    bool(result["gap"] or result["unapplied"]),
+                    bool(o["open"] or excess.intersection(o["refs"])),
+                    number if o["interchangeable"] else None,
                 )
     return predictions
 
 
-def metrics(pred, truth, elapsed, portfolios):
+def metrics(output, truth, elapsed, portfolios):
     def ratio(a, b):
         return f"{100 * a / b:.2f}%" if b else None
 
+    # An interchangeable group settles a set of invoices without claiming who paid which.
+    grouped = defaultdict(list)
+    for p, (_, _, _, group) in output.items():
+        if group is not None:
+            grouped[group].append(p)
+    group_right = sum(
+        len(ps)
+        for ps in grouped.values()
+        if sorted(i for p in ps for i in output[p][0])
+        == sorted(i for p in ps for i in truth[p]["refs"])
+    )
+    pred = {p: o for p, o in output.items() if o[3] is None}
     unique = {p: t for p, t in truth.items() if t["refs"]}
     true = {(p, i) for p, t in unique.items() for i in t["refs"]}
-    proposed = {(p, i) for p, (ids, _, _) in pred.items() if p in unique for i in ids}
+    proposed = {(p, i) for p, o in pred.items() if p in unique for i in o[0]}
     evidenced = {p: t["allocation"] for p, t in unique.items() if t["allocation"]}
     ambiguous = {p for p, t in truth.items() if t["scenario"] == "ambiguous"}
     actual = {p for p, t in truth.items() if t["gap"]}
-    detected = {p for p, (_, _, g) in pred.items() if g}
-    errors = sum(sorted(ids) != truth[p]["refs"] for p, (ids, _, _) in pred.items())
+    detected = {p for p, o in pred.items() if o[2]}
+    errors = sum(sorted(o[0]) != truth[p]["refs"] for p, o in pred.items())
     return {
         "Link precision": ratio(len(proposed & true), len(proposed)),
         "Link recall": ratio(len(proposed & true), len(true)),
@@ -257,6 +338,8 @@ def metrics(pred, truth, elapsed, portfolios):
         ),
         "Evidenced cash allocations": len(evidenced),
         "Incorrect automatic suggestions": errors,
+        "Suggestions made": len(pred),
+        "Interchangeable payments, correct set": f"{group_right} / {sum(map(len, grouped.values()))}",
         "Abstention rate": ratio(len(truth) - len(pred), len(truth)),
         "Unresolved cases": len(
             {portfolios[p] for p in truth if p not in pred or p in detected}
@@ -273,7 +356,47 @@ def metrics(pred, truth, elapsed, portfolios):
     }
 
 
-def evaluate(count=10000, seed=88219, folder=None):
+def crowd(count, seed, books):
+    """Score shared ledgers, where every scenario interferes with the others."""
+    inputs, truth = generate(count, seed, books)
+    rows = [normalize(r) for r in inputs]
+    cases = partitions(rows)
+    sizes = [
+        sum(e.kind == "invoice" for e in case)
+        for case in cases
+        if all(e.kind != "fx" for e in case)
+    ]
+    referenced = {e.id for e in rows if e.kind == "receipt" and e.refs} | {
+        e.receipt for e in rows if e.kind == "advice"
+    }
+    out = dict(
+        books=books,
+        median_invoices=median(sizes),
+        largest=max(sizes),
+    )
+    for name, baseline in (("engine", False), ("baseline", True)):
+        t = perf_counter()
+        pred = run(cases, baseline)
+        m = metrics(pred, truth, perf_counter() - t, defaultdict(str))
+        out[name] = {
+            k: m[k]
+            for k in (
+                "Link precision",
+                "Link recall",
+                "Incorrect automatic suggestions",
+                "Suggestions made",
+                "Abstention rate",
+                "Discrepancy recall",
+                "Matching seconds",
+            )
+        }
+        named = {p: t for p, t in truth.items() if p in referenced and t["refs"]}
+        right = sum(p in pred and sorted(pred[p][0]) == t["refs"] for p, t in named.items())
+        out[name]["Referenced payments matched"] = f"{100 * right / len(named):.2f}%"
+    return out
+
+
+def evaluate(count=10000, seed=88219, folder=None, crowds=CROWDS):
     folder = folder or ROOT / "local" / "evaluation"
     folder.mkdir(exist_ok=True, parents=True)
     inputs, labels = generate(count, seed)
@@ -286,7 +409,7 @@ def evaluate(count=10000, seed=88219, folder=None):
     times = []
     for baseline in [False, True]:
         t = perf_counter()
-        output = run(rows, baseline)
+        output = run(partitions(rows), baseline)
         times.append((output, perf_counter() - t))
     portfolios = {
         p.id: (p.exporter, p.payer, p.currency) for p in rows if p.kind == "receipt"
@@ -302,8 +425,9 @@ def evaluate(count=10000, seed=88219, folder=None):
         parse_seconds=round(parsing, 4),
         engine=metrics(times[0][0], truth, times[0][1], portfolios),
         baseline=metrics(times[1][0], truth, times[1][1], portfolios),
-        method="Link metrics use only uniquely labelled payments. Exact allocation coverage counts abstention as a miss. Errors include suggestions on ambiguous, conflicting or orphan payments. Unresolved means no proposal or a detected cash gap. Baseline proposes unique exact one-to-one amounts within a party and currency.",
-        limits=f"Synthetic groups of 1–5 payments only. Up to {POOL} invoices per unreferenced search, subsets through four invoices, {LIMIT:,} search nodes per component. Timings include indexing, exclude parsing and OCR. No production accuracy claim.",
+        crowding=[crowd(count, seed, books) for books in crowds],
+        method="Link metrics use only uniquely labelled payments. Exact allocation coverage counts abstention as a miss. Errors include suggestions on ambiguous, conflicting or orphan payments. Unresolved means no proposal or a detected cash gap. Baseline proposes unique exact one-to-one amounts within a party and currency. The first table gives every scenario its own buyer. The crowding table shares buyers, so scenarios compete for the same invoices.",
+        limits=f"Up to {POOL} fitting invoices per unreferenced payment. Sets above {BUNDLE} invoices need a reference. {LIMIT:,} search nodes per component. Timings include indexing, exclude parsing and OCR. No production accuracy claim.",
     )
 
 
@@ -311,7 +435,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
-    result = evaluate(300, 417) if args.smoke else evaluate()
+    result = evaluate(300, 417, crowds=(90,)) if args.smoke else evaluate()
     dest = ROOT / "results"
     dest.mkdir(exist_ok=True)
     data = json.dumps(result, indent=2, ensure_ascii=False)

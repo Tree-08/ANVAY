@@ -227,6 +227,7 @@ def inspect(row):
     found    typed by the analyst, and the document states the same value
     changed  the document states something else
     missing  the document does not state it
+    chosen   a classification picked by the analyst, not a fact in the document
     """
     raw, used = row["raw"], row.get("edited", row["raw"])
     origin, marks = {}, {}
@@ -242,8 +243,9 @@ def inspect(row):
             origin[k] = "changed"
         else:
             marks[k] = locate(k, v, row["quote"])
-            # Kind and type classify a document. They are choices, not facts in it.
-            origin[k] = "found" if marks[k] or k in ("kind", "type") else "missing"
+            origin[k] = "found" if marks[k] else "missing"
+            if not marks[k] and k in ("kind", "type"):
+                origin[k] = "chosen"
             if not marks[k]:
                 del marks[k]
     for k, v in raw.items():

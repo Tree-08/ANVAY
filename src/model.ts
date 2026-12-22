@@ -1,4 +1,5 @@
 export type Fields = Record<string, string>;
+export type Origin = "source" | "found" | "changed" | "missing" | "chosen";
 export type Doc = {
   digest: string;
   name: string;
@@ -9,6 +10,9 @@ export type Doc = {
     edited?: Fields;
     quote: string;
     where: string;
+    vouched?: boolean;
+    origin?: Record<string, Origin>;
+    marks?: Record<string, [number, number][]>;
   }[];
 };
 export type RecordRow = {
@@ -34,6 +38,7 @@ export type Link = {
   discount: number;
   score: number;
   explicit: boolean;
+  interchangeable?: boolean;
 };
 export type Case = {
   id: string;
@@ -54,6 +59,7 @@ export type Case = {
     net: number;
     gross: number;
     fee: number;
+    fee_vouched: number;
     discount: number;
     gap: number;
     explained: number;
@@ -65,10 +71,16 @@ export type Case = {
     missing: string[];
     flags: string[];
     notes: string[];
+    warnings: string[];
+    limits: string[];
+    absent: string[];
+    unmatched: string[];
+    unverified: { kind: string; id: string; fields: string[] }[];
+    confirm: "" | "full" | "partial";
   };
 };
 export type State = { cases: Case[]; ocr: boolean; fields: Fields };
-export type Mutate = (action: string, extra?: object) => Promise<void>;
+export type Mutate = (action: string, extra?: object) => Promise<boolean>;
 export const amount = (n: number) =>
   Math.floor(n / 100).toLocaleString("en-US") +
   "." +
@@ -93,8 +105,15 @@ export async function api(path: string, body?: object) {
             body: JSON.stringify(body),
           }
       : undefined,
-  );
-  if (!res.ok)
-    throw Error((await res.json()).detail || "Could not process request");
-  return res.json();
+  ).catch(() => {
+    throw Error("Cannot reach the local server. Check that it is running.");
+  });
+  const data = await res.json().catch(() => undefined);
+  if (!res.ok || data === undefined)
+    throw Error(
+      typeof data?.detail === "string"
+        ? data.detail
+        : `The local server did not answer correctly (${res.status}). Nothing was changed on screen.`,
+    );
+  return data;
 }

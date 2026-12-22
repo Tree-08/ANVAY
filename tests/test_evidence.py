@@ -64,6 +64,9 @@ def test_typed_fee_is_not_evidence(client, name):
     assert change(client, c, "confirm").status_code == 409
     assert change(client, c, "confirm", accept_open=True, note="x").status_code == 409
 
+    if name == "blank.png":
+        assert c["docs"][-1]["rows"][0]["origin"]["kind"] == "chosen"
+
     digest = c["docs"][-1]["digest"]
     assert change(client, c, "vouch", digest=digest).status_code == 409
     c = change(client, c, "vouch", digest=digest, note="Read by phone").json()

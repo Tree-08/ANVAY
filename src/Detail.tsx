@@ -26,6 +26,7 @@ import {
 import {
   Case,
   Doc,
+  Link,
   Mutate,
   money,
   amount,
@@ -34,7 +35,7 @@ import {
   download,
   ready,
 } from "./model";
-import { Badge } from "./main";
+import { Badge } from "./Badge";
 
 function Graph({ c, inspect }: { c: Case; inspect: (ids: string[]) => void }) {
   const r = c.result;
@@ -45,16 +46,35 @@ function Graph({ c, inspect }: { c: Case; inspect: (ids: string[]) => void }) {
     edges: Edge[] = [];
   const paths = new Map<string, string[]>();
   const committed = c.decision === "Confirmed";
-  const links = r.links.length
-    ? r.links
-    : r.alternatives.flatMap((a) => a.links);
-  const h = Math.max(inv.length, pay.length, 1) * 105;
+  const drawn: { o: Link; options: number[] }[] = r.links.map((o) => ({
+    o,
+    options: [],
+  }));
+  // One link can belong to several options. Draw it once and name them all.
+  const seen = new Map<string, number[]>();
+  r.alternatives.forEach((a, n) =>
+    a.links.forEach((o) => {
+      const key = o.receipt + ">" + o.refs.join("+");
+      if (seen.has(key)) seen.get(key)!.push(n + 1);
+      else {
+        seen.set(key, [n + 1]);
+        drawn.push({ o, options: seen.get(key)! });
+      }
+    }),
+  );
+  const title = (options: number[]) =>
+    options.length
+      ? "Option " + options.join(", ")
+      : committed
+        ? "Confirmed"
+        : c.decision || "Proposed";
+  const h = Math.max(inv.length, pay.length, drawn.length, 1) * 105;
   for (const [side, rows] of [inv, pay].entries())
     rows.forEach((e, i) => {
       let sub = side
         ? "Bank credit"
         : e.bills
-            .map((b) => b + (r.missing.includes(b) ? " missing" : ""))
+            .map((b) => b + (r.absent.includes(b) ? " missing" : ""))
             .join(", ");
       nodes.push({
         id: side + e.id,
@@ -74,15 +94,11 @@ function Graph({ c, inspect }: { c: Case; inspect: (ids: string[]) => void }) {
       });
       paths.set(side + e.id, [e.id, ...e.bills]);
     });
-  links.forEach((o, n) => {
+  drawn.forEach(({ o, options }, n) => {
     const mid = "m" + n;
-    const alt = !r.links.length;
-    const label = alt
-      ? "Option " + (n + 1)
-      : committed
-        ? "Confirmed"
-        : c.decision || "Proposed";
-    const y = ((n + 0.5) * h) / links.length - 34;
+    const alt = options.length > 0;
+    const label = title(options);
+    const y = ((n + 0.5) * h) / drawn.length - 34;
     const ids = [...o.documents, ...o.refs, o.receipt];
     paths.set(mid, ids);
     nodes.push({
@@ -90,7 +106,8 @@ function Graph({ c, inspect }: { c: Case; inspect: (ids: string[]) => void }) {
       position: { x: 257, y },
       targetPosition: Position.Left,
       sourcePosition: Position.Right,
-      className: "groupnode",
+      className: "groupnode" + (alt ? " option" : ""),
+      ariaLabel: `${label} · ${o.receipt} to ${o.refs.join(" and ")}. Open evidence`,
       data: {
         label: (
           <>
@@ -103,7 +120,9 @@ function Graph({ c, inspect }: { c: Case; inspect: (ids: string[]) => void }) {
                   ? " + " + amount(o.discount) + " discount"
                   : o.cash && Object.keys(o.cash).length
                     ? "Cash allocated"
-                    : "Group only"}
+                    : o.interchangeable
+                      ? "Any order"
+                      : "Group only"}
             </small>
           </>
         ),
@@ -118,11 +137,12 @@ function Graph({ c, inspect }: { c: Case; inspect: (ids: string[]) => void }) {
         target,
         label,
         interactionWidth: 24,
-        style: {
-          stroke: committed ? "#088678" : "#7879cd",
-          strokeWidth: 2,
-          strokeDasharray: committed ? "" : "6 4",
-        },
+        ariaLabel: `${title(options)} link. Open evidence for ${o.receipt}`,
+        style: alt
+          ? { stroke: "#b9741a", strokeWidth: 2, strokeDasharray: "2 5" }
+          : committed
+            ? { stroke: "#088678", strokeWidth: 2.5 }
+            : { stroke: "#6d63d8", strokeWidth: 2, strokeDasharray: "8 4" },
         labelStyle: { fontSize: 11 },
       });
     }
@@ -164,24 +184,37 @@ function Graph({ c, inspect }: { c: Case; inspect: (ids: string[]) => void }) {
                     {e.kind === "invoice"
                       ? e.bills
                           .map(
-                            (b) =>
-                              b + (r.missing.includes(b) ? " missing" : ""),
+                            (b) => b + (r.absent.includes(b) ? " missing" : ""),
                           )
                           .join(", ")
-                      : links
-                          .filter((o) => o.receipt === e.id)
-                          .map((o) =>
-                            o.refs
-                              .map(
-                                (i) =>
-                                  i +
-                                  (o.cash[i]
-                                    ? " (" + amount(o.cash[i]) + ")"
-                                    : ""),
-                              )
-                              .join(" + "),
-                          )
-                          .join(" or ") || "Unmatched"}
+                      : drawn.some(({ o }) => o.receipt === e.id)
+                        ? drawn
+                            .filter(({ o }) => o.receipt === e.id)
+                            .map(({ o, options }) => (
+                              <button
+                                className="linkrow"
+                                key={o.refs.join()}
+                                onClick={() =>
+                                  inspect([
+                                    ...o.documents,
+                                    ...o.refs,
+                                    o.receipt,
+                                  ])
+                                }
+                              >
+                                {title(options)} ·{" "}
+                                {o.refs
+                                  .map(
+                                    (i) =>
+                                      i +
+                                      (o.cash[i]
+                                        ? " (" + amount(o.cash[i]) + ")"
+                                        : ""),
+                                  )
+                                  .join(" + ")}
+                              </button>
+                            ))
+                        : "Unmatched"}
                   </td>
                   <td>{money(e.amount, e.currency)}</td>
                 </tr>
@@ -190,7 +223,18 @@ function Graph({ c, inspect }: { c: Case; inspect: (ids: string[]) => void }) {
           </table>
         </div>
       ) : (
-        <div className="flow">
+        <div
+          className="flow"
+          onKeyDown={(e) => {
+            const id = (e.target as Element)
+              .closest?.("[data-id]")
+              ?.getAttribute("data-id");
+            if (id && paths.has(id) && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              inspect(paths.get(id) || []);
+            }
+          }}
+        >
           <ReactFlow
             key={c.version}
             nodes={nodes}
@@ -215,14 +259,149 @@ function Graph({ c, inspect }: { c: Case; inspect: (ids: string[]) => void }) {
         </div>
       )}
       <footer>
-        {committed
-          ? "Solid links · confirmed locally"
-          : r.alternatives.length && !r.links.length
-            ? "Alternatives only · no allocation"
-            : "Dashed links · " + (c.decision || "proposed")}
+        {[
+          r.links.length > 0 &&
+            (committed
+              ? "Solid green · confirmed locally"
+              : "Dashed purple · " + (c.decision || "proposed").toLowerCase()),
+          r.alternatives.length > 0 && "Dotted amber · option, not selected",
+        ]
+          .filter(Boolean)
+          .join(". ") || "No links"}
         . Select a record or link to inspect evidence.
       </footer>
     </section>
+  );
+}
+
+type Row = Doc["rows"][number];
+const rowId = (row: Row) => (row.edited || row.raw).id?.toUpperCase() || "";
+const origins = {
+  source: "Read from the document",
+  found: "Typed, and the document states it",
+  changed: "Changed",
+  missing: "Not in the document",
+  chosen: "Chosen by the analyst",
+};
+/** Values that prove a deduction. */
+const PROOF = ["amount", "currency", "receipt", "source", "type"];
+
+/** Mark the exact characters a value was read from. */
+function marked(row: Row, fee: boolean) {
+  const spans = Object.entries(row.marks || {})
+    .filter(([k]) => fee && PROOF.includes(k))
+    .flatMap(([, v]) => v)
+    .sort((a, b) => a[0] - b[0]);
+  const out = [];
+  let at = 0;
+  for (const [begin, end] of spans) {
+    if (begin < at) continue;
+    out.push(row.quote.slice(at, begin));
+    out.push(<mark key={begin}>{row.quote.slice(begin, end)}</mark>);
+    at = end;
+  }
+  return [...out, row.quote.slice(at)];
+}
+
+function Quote({
+  row,
+  fee,
+  locked,
+  busy,
+  act,
+}: {
+  row: Row;
+  fee: boolean;
+  locked: boolean;
+  busy: boolean;
+  act: (action: string, note?: string) => Promise<boolean>;
+}) {
+  const [how, explain] = useState("");
+  const used = row.edited || row.raw,
+    origin = row.origin || {};
+  const typed = Object.keys(origin).some((k) => origin[k] !== "source"),
+    unproven = Object.keys(origin).some((k) =>
+      ["changed", "missing"].includes(origin[k]),
+    );
+  return (
+    <div className="quote">
+      <div className="sectionhead">
+        <small>
+          {row.where}
+          {row.excluded ? " · excluded from reconciliation" : ""}
+        </small>
+        {!locked && (
+          <button
+            disabled={busy}
+            onClick={() => act(row.excluded ? "restore" : "exclude")}
+          >
+            {row.excluded ? "Restore row" : "Exclude row"}
+          </button>
+        )}
+      </div>
+      <pre>
+        {row.quote
+          ? marked(row, fee && !row.excluded)
+          : "No text was found in this document."}
+      </pre>
+      {typed && (
+        <div className="scroll">
+          <table className="origins">
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>Value in use</th>
+                <th>Where it comes from</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(origin).map(([k, o]) => (
+                <tr key={k} className={o}>
+                  <td>{k}</td>
+                  <td>{used[k] || "blank"}</td>
+                  <td>
+                    {origins[o]}
+                    {o === "changed" &&
+                      " · document says " + (row.raw[k] || "nothing")}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {unproven && !row.excluded && (
+        <div className="request">
+          {row.vouched ? (
+            "An analyst vouched for the values the document does not show. See the timeline for the reason."
+          ) : (
+            <>
+              The document does not show every value in use. Correct the fields,
+              exclude the row, or state how you checked them.
+              {!locked && (
+                <>
+                  <textarea
+                    aria-label="How you checked these values"
+                    placeholder="How did you check these values?"
+                    maxLength={250}
+                    value={how}
+                    onChange={(e) => explain(e.target.value)}
+                  />
+                  <button
+                    disabled={busy || !how.trim()}
+                    onClick={async () => {
+                      if (await act("vouch", how)) explain("");
+                    }}
+                  >
+                    Vouch for these values
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -239,7 +418,8 @@ export function Detail({
 }) {
   const [tab, set] = useState(0),
     [focus, select] = useState<string[]>([]),
-    [note, reason] = useState("");
+    [note, reason] = useState(""),
+    [open, accept] = useState(false);
   const r = c.result,
     fmt = (v: number) => money(v, r.currency),
     isReady = r.status === ready;
@@ -255,69 +435,47 @@ export function Detail({
     set(1);
     window.scrollTo(0, 0);
   }
-  const quote = (d: Doc, i: number) => {
-    const row = d.rows[i],
-      id = (row.edited || row.raw).id?.toUpperCase();
-    return (
-      <div className="quote" key={i}>
-        <div className="sectionhead">
-          <small>
-            {row.where}
-            {row.excluded ? " · excluded from reconciliation" : ""}
-          </small>
-          {!c.decision && (
-            <button
-              disabled={busy}
-              onClick={() =>
-                mutate(row.excluded ? "restore" : "exclude", {
-                  digest: d.digest,
-                  index: i,
-                })
-              }
-            >
-              {row.excluded ? "Restore row" : "Exclude row"}
-            </button>
-          )}
-        </div>
-        <pre>
-          {row.quote.split("\n").map((l, n) => (
-            <div key={n}>
-              {!row.excluded &&
-              feeIds.includes(id) &&
-              /amount|deduct|fee/i.test(l) ? (
-                <mark>{l}</mark>
-              ) : (
-                l
-              )}
-            </div>
-          ))}
-        </pre>
-        {row.edited &&
-          JSON.stringify(row.edited) !== JSON.stringify(row.raw) && (
-            <p>
-              Reviewed fields ·{" "}
-              {Object.entries(row.edited)
-                .filter(([, v]) => v)
-                .map(([k, v]) => k + " = " + v)
-                .join(" · ")}
-            </p>
-          )}
-      </div>
-    );
-  };
+  async function send(action: string, extra: object = {}) {
+    if (await mutate(action, { note, ...extra })) {
+      reason("");
+      accept(false);
+    }
+  }
+  const quote = (d: Doc, i: number) => (
+    <Quote
+      key={i}
+      row={d.rows[i]}
+      fee={feeIds.includes(rowId(d.rows[i]))}
+      locked={!!c.decision}
+      busy={busy}
+      act={(action, note) =>
+        mutate(action, { digest: d.digest, index: i, ...(note && { note }) })
+      }
+    />
+  );
   let message =
     r.flags[0] ||
-    (r.status === "Ambiguous"
-      ? "The same payment fits multiple invoice sets. Only buyer evidence can distinguish them."
-      : r.gap
-        ? "A bank deduction or a short payment could explain the gap. Only documented deductions count."
-        : r.unapplied
-          ? "Excess cash remains available. Check the buyer’s instructions."
-          : r.missing.length
-            ? "Cash reconciles. Shipping evidence is still missing."
-            : r.links.length
-              ? "Cash and documented adjustments cover the selected invoices. Check the sources before confirming."
-              : "Add the source records to begin.");
+    (r.unverified.length
+      ? "Some values were typed in and are not in the source document. Typed deductions are not counted. Open Evidence to correct, exclude or vouch for them."
+      : r.status === "Ambiguous"
+        ? r.alternatives.length === 1
+          ? "The amount fits a large bundle of invoices. That is too weak to propose without references."
+          : "The same payment fits multiple invoice sets. Only buyer evidence can distinguish them."
+        : r.gap
+          ? "A bank deduction or a short payment could explain the gap. Only documented deductions count."
+          : r.unapplied
+            ? "Excess cash remains available. Check the buyer’s instructions."
+            : r.missing.length
+              ? "Cash reconciles. Shipping evidence is still missing."
+              : r.links.length
+                ? "Cash and documented adjustments cover the selected invoices. Check the sources before confirming."
+                : "Add the source records to begin.");
+  const left = [
+    r.gap && fmt(r.gap) + " unexplained",
+    r.unapplied && fmt(r.unapplied) + " unapplied",
+  ]
+    .filter(Boolean)
+    .join(" and ");
   const simulated =
     (c.id === "901" && !r.fee) || (c.id === "902" && r.status === "Ambiguous");
   return (
@@ -363,7 +521,8 @@ export function Detail({
       <section className="summary">
         {[
           ["Net received", r.net],
-          ["Documented fees", r.fee],
+          ["Documented fees", r.fee - r.fee_vouched],
+          ...(r.fee_vouched ? [["Vouched fees", r.fee_vouched]] : []),
           ...(r.discount ? [["Discounts", r.discount]] : []),
           ["Explained", r.explained],
           ["Unexplained", r.gap],
@@ -412,9 +571,9 @@ export function Detail({
                         }
                         key={i}
                       >
-                        <label>
+                        <span className="optionlabel">
                           Option {i + 1} · match score {a.score}
-                        </label>
+                        </span>
                         {a.links.map((o) => (
                           <span key={o.receipt}>
                             {o.refs.join(" + ")}
@@ -439,7 +598,7 @@ export function Detail({
                       {o.explicit
                         ? "Explicit invoice references"
                         : "Amount and counterparty"}{" "}
-                      · Match score {o.score}
+                      · Match score {o.score} · ranks options, not a probability
                     </p>
                     {Object.entries(o.cash).map(([i, n]) => (
                       <p key={i}>
@@ -447,7 +606,11 @@ export function Detail({
                       </p>
                     ))}
                     {!Object.keys(o.cash).length && (
-                      <p>Group only. Invoice-level cash split unknown.</p>
+                      <p>
+                        {o.interchangeable
+                          ? "Settled as a group. Pairing shown for display only."
+                          : "Group only. Invoice-level cash split unknown."}
+                      </p>
                     )}
                     <button
                       onClick={() =>
@@ -464,7 +627,7 @@ export function Detail({
                   <p key={t}>{t}</p>
                 ))}
                 {!c.decision && (
-                  <button onClick={() => mutate("reconcile")}>
+                  <button disabled={busy} onClick={() => send("reconcile")}>
                     <RefreshCw />
                     Recompute
                   </button>
@@ -478,10 +641,17 @@ export function Detail({
                   Show all evidence <X />
                 </button>
               )}
+              {focus.length > 0 &&
+                !c.docs.some((d) =>
+                  d.rows.some((row) => focus.includes(rowId(row))),
+                ) && (
+                  <section className="pad">
+                    <p>No document in this case supports that record yet.</p>
+                  </section>
+                )}
               {[...c.docs].reverse().map((d) => {
                 const rows = d.rows.map((row, i) =>
-                  !focus.length ||
-                  focus.includes((row.edited || row.raw).id?.toUpperCase())
+                  !focus.length || focus.includes(rowId(row))
                     ? quote(d, i)
                     : null,
                 );
@@ -534,17 +704,27 @@ export function Detail({
                 : message}
             </p>
             {c.decision ? (
-              <button onClick={() => mutate("reopen")}>Reopen case</button>
+              <button disabled={busy} onClick={() => send("reopen")}>
+                Reopen case
+              </button>
             ) : (
               <>
                 {isReady && (
                   <button
                     disabled={busy}
                     className="primary"
-                    onClick={() => mutate("confirm", { note })}
+                    onClick={() => send("confirm")}
                   >
                     <Check />
                     Confirm match
+                  </button>
+                )}
+                {r.unverified.length > 0 && (
+                  <button
+                    onClick={() => inspect(r.unverified.map((u) => u.id))}
+                  >
+                    <FileText />
+                    Check entered values
                   </button>
                 )}
                 {c.request && (
@@ -555,7 +735,7 @@ export function Detail({
                       <button
                         className="primary"
                         disabled={busy}
-                        onClick={() => mutate("simulate")}
+                        onClick={() => send("simulate", { note: "" })}
                       >
                         Simulate {c.id === "901" ? "bank" : "buyer"} reply{" "}
                         <ArrowRight />
@@ -568,7 +748,7 @@ export function Detail({
                     disabled={busy}
                     className={isReady ? "" : "primary"}
                     onClick={() =>
-                      mutate("request", {
+                      send("request", {
                         note:
                           note.trim() ||
                           (isReady ? "Further supporting evidence" : r.action),
@@ -579,30 +759,64 @@ export function Detail({
                     {isReady ? "Request more evidence" : "Request evidence"}
                   </button>
                 )}
-                <details>
-                  <summary>Decision note or request</summary>
-                  <textarea
-                    placeholder="Optional details"
-                    maxLength={250}
-                    value={note}
-                    onChange={(e) => reason(e.target.value)}
-                  />
-                </details>
-                <button
-                  className="reject"
-                  onClick={() => mutate("reject", { note })}
-                >
-                  <X />
-                  Reject proposal
-                </button>
+                {r.confirm === "partial" &&
+                  (open ? (
+                    <div className="request">
+                      <small>Confirm with an open balance</small>
+                      {left} stays open and is recorded with your reason.
+                      <textarea
+                        aria-label="Reason for the open balance"
+                        placeholder="Why is this acceptable?"
+                        maxLength={250}
+                        value={note}
+                        onChange={(e) => reason(e.target.value)}
+                      />
+                      <button
+                        className="primary"
+                        disabled={busy || !note.trim()}
+                        onClick={() => send("confirm", { accept_open: true })}
+                      >
+                        <Check />
+                        Confirm, leaving balance open
+                      </button>
+                      <button onClick={() => accept(false)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <button disabled={busy} onClick={() => accept(true)}>
+                      <Check />
+                      Confirm with open balance
+                    </button>
+                  ))}
+                {!open && (
+                  <details>
+                    <summary>Decision note or request</summary>
+                    <textarea
+                      placeholder="Optional details"
+                      maxLength={250}
+                      value={note}
+                      onChange={(e) => reason(e.target.value)}
+                    />
+                  </details>
+                )}
+                {r.links.length > 0 && (
+                  <button
+                    className="reject"
+                    disabled={busy}
+                    onClick={() => send("reject")}
+                  >
+                    <X />
+                    Reject proposal
+                  </button>
+                )}
               </>
             )}
           </section>
           <section className="pad balances">
             <h2>Balance check</h2>
-            {!!r.fee && (
+            {(!!r.fee || !!r.discount) && (
               <p>
-                {fmt(r.net - r.unapplied)} cash + {fmt(r.fee)} fee
+                {fmt(r.net - r.unapplied)} cash
+                {r.fee ? " + " + fmt(r.fee) + " fee" : ""}
                 {r.discount ? " + " + fmt(r.discount) + " discount" : ""} ={" "}
                 {fmt(r.explained)}
               </p>
@@ -623,6 +837,11 @@ export function Detail({
             {r.missing.length > 0 && (
               <p className="warn">Missing · {r.missing.join(", ")}</p>
             )}
+            {[...r.limits, ...r.warnings].map((t) => (
+              <p className="warn" key={t}>
+                {t}
+              </p>
+            ))}
             {r.flags.slice(1).map((t) => (
               <p key={t}>{t}</p>
             ))}

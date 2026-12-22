@@ -36,6 +36,7 @@ import {
   waiting,
   download,
 } from "./model";
+import { Badge } from "./Badge";
 import { Detail } from "./Detail";
 import { Importer } from "./Importer";
 
@@ -55,27 +56,6 @@ function Logo() {
       </svg>
       Anvay
     </div>
-  );
-}
-export function Badge({ s }: { s: string }) {
-  return (
-    <span
-      className={
-        "badge " +
-        (s === ready
-          ? "teal"
-          : s === "Confirmed"
-            ? "green"
-            : s === "Conflict" || s === "Rejected"
-              ? "red"
-              : s === "Ambiguous"
-                ? "purple"
-                : "gold")
-      }
-    >
-      <i />
-      {s}
-    </span>
   );
 }
 function Counter({
@@ -137,13 +117,15 @@ function Queue({
         .toLowerCase()
         .includes(q.trim().toLowerCase()),
   );
+  // Amounts in different currencies have no common order, so group them first.
   if (sort !== "default")
     selected.sort((a, b) =>
       sort === "exporter"
         ? a.title.localeCompare(b.title)
-        : sort === "gap"
-          ? b.result.gap - a.result.gap
-          : b.result.net - a.result.net,
+        : a.result.currency.localeCompare(b.result.currency) ||
+          (sort === "gap"
+            ? b.result.gap - a.result.gap
+            : b.result.net - a.result.net),
     );
   const gap = cases.filter((c) => c.result.gap),
     cash = cases.filter((c) => c.result.unapplied);
@@ -184,7 +166,7 @@ function Queue({
           <strong>
             <Counter cases={cases} field="gap" />
           </strong>
-          <p>Across {gap.length} payment groups</p>
+          <p>Across {gap.length} cases</p>
         </section>
         <section>
           <span className="tile blue">
@@ -277,7 +259,11 @@ function Queue({
               onClick={() => open(c.id)}
             >
               <span className="company">
-                <span className={"avatar color" + (Number(c.id.slice(-1)) % 5)}>
+                <span
+                  className={
+                    "avatar color" + (c.id.charCodeAt(c.id.length - 1) % 5)
+                  }
+                >
                   {c.title
                     .split(" ")
                     .map((x) => x[0])
@@ -309,7 +295,7 @@ function Queue({
                 {r.gap
                   ? money(r.gap, r.currency)
                   : r.unapplied && r.links.length
-                    ? "+" + amount(r.unapplied)
+                    ? "+" + money(r.unapplied, r.currency)
                     : r.links.length
                       ? "0.00"
                       : "—"}
@@ -344,17 +330,32 @@ function Queue({
   );
 }
 function Performance() {
-  const [data, set] = useState<any>(null);
+  const [data, set] = useState<any>(),
+    [error, fail] = useState("");
   useEffect(() => {
-    api("benchmark").then(set);
+    api("benchmark").then(
+      (d) =>
+        d && !(d.engine && d.baseline && d.crowding)
+          ? fail(
+              "The saved results are from an older version. Run the benchmark again.",
+            )
+          : set(d),
+      (e) => fail(e.message),
+    );
   }, []);
   return (
     <>
       <h1>Performance</h1>
       <p>Reproducible synthetic evaluation · matching only</p>
       <section className="pad">
-        {!data ? (
-          <p>Run python -m anvay.benchmark to generate results.</p>
+        {error ? (
+          <p role="alert" className="alert">
+            {error}
+          </p>
+        ) : data === undefined ? (
+          <p>Loading results…</p>
+        ) : data === null ? (
+          <p>No results yet. Run python -m anvay.benchmark to create them.</p>
         ) : (
           <>
             <h2>{data.count.toLocaleString()} incoming payments</h2>
@@ -376,6 +377,43 @@ function Performance() {
                       <td>{k}</td>
                       {[data.engine, data.baseline].map((m, i) => (
                         <td key={i}>{m[k] ?? "—"}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <h2 className="spaced">When buyers are shared</h2>
+            <p>
+              The table above gives every scenario its own buyer. Here scenarios
+              share buyers, so unrelated payments compete for the same invoices.
+            </p>
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Shared buyers</th>
+                    <th>Median invoices</th>
+                    <th>Referenced matched</th>
+                    <th>Link recall</th>
+                    <th>Baseline recall</th>
+                    <th>Wrong suggestions</th>
+                    <th>Baseline wrong</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.crowding.map((r: any) => (
+                    <tr key={r.books}>
+                      <td>{r.books.toLocaleString()}</td>
+                      <td>{r.median_invoices}</td>
+                      <td>{r.engine["Referenced payments matched"]}</td>
+                      <td>{r.engine["Link recall"]}</td>
+                      <td>{r.baseline["Link recall"]}</td>
+                      {[r.engine, r.baseline].map((m: any, i) => (
+                        <td key={i}>
+                          {m["Incorrect automatic suggestions"]} of{" "}
+                          {m["Suggestions made"].toLocaleString()}
+                        </td>
                       ))}
                     </tr>
                   ))}
@@ -404,13 +442,22 @@ function App() {
     [modal, show] = useState(""),
     [doc, edit] = useState<Doc>(),
     [error, fail] = useState(""),
+    [notice, tell] = useState(""),
     [nav, toggle] = useState(false),
     [busy, lock] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
-  function refresh() {
-    return api("cases")
-      .then(set)
-      .catch((e) => fail(e.message));
+  const dialog = useRef<HTMLDialogElement>(null),
+    latest = useRef(0);
+  /** Load cases. A slow older response never replaces a newer one. */
+  async function refresh() {
+    const turn = ++latest.current;
+    try {
+      const next = await api("cases");
+      if (turn === latest.current) set(next);
+      return true;
+    } catch (e) {
+      fail((e as Error).message);
+      return false;
+    }
   }
   useEffect(() => {
     refresh();
@@ -419,6 +466,7 @@ function App() {
       window.scrollTo(0, 0);
       toggle(false);
       fail("");
+      tell("");
     };
   }, []);
   useEffect(() => {
@@ -436,14 +484,18 @@ function App() {
     edit(undefined);
     fail("");
   }
+  const section = c
+    ? "Case review"
+    : { files: "Documents", performance: "Performance" }[page] || "Work queue";
   function upload(d?: Doc) {
     edit(d);
     show("import");
   }
   async function mutate(action: string, extra: object = {}) {
-    if (busy) return;
+    if (busy) return false;
     lock(true);
     fail("");
+    tell("");
     try {
       const next =
         action === "reset"
@@ -453,11 +505,15 @@ function App() {
               version: c?.version || "",
               ...extra,
             });
-      await refresh();
       close();
+      if (!(await refresh()))
+        fail("Saved, but the latest data could not be loaded. Reload data.");
+      if (next.notice) tell(next.notice);
       if (next.id !== page) open(next.id || "queue");
+      return true;
     } catch (e) {
       fail((e as Error).message);
+      return false;
     } finally {
       lock(false);
     }
@@ -466,8 +522,10 @@ function App() {
     <div role="alert" className="alert">
       {error}{" "}
       <button
+        disabled={busy}
         onClick={() => {
-          close();
+          // Keep the dialog open so typed fields survive a reload.
+          fail("");
           refresh();
         }}
       >
@@ -488,7 +546,11 @@ function App() {
           <button
             key={String(id)}
             onClick={() => open(String(id))}
-            className={(c ? "queue" : page) === id ? "active" : ""}
+            className={
+              (section === "Case review" ? "Work queue" : section) === label
+                ? "active"
+                : ""
+            }
           >
             <Icon />
             {String(label)}
@@ -527,19 +589,18 @@ function App() {
             Operations
             <ChevronRight />
           </span>
-          {c
-            ? "Case review"
-            : page === "queue"
-              ? "Work queue"
-              : page === "files"
-                ? "Documents"
-                : "Performance"}
+          {section}
           <span className="synthetic">
             <Database /> Synthetic demo data
           </span>
         </header>
         <main aria-busy={busy}>
           {!modal && errorView}
+          {notice && (
+            <div role="status" className="notice">
+              {notice}
+            </div>
+          )}
           {!state ? (
             "Loading workspace…"
           ) : c ? (
@@ -602,7 +663,11 @@ function App() {
               Demo decisions, changes and uploads will be replaced. Independent
               local cases stay intact.
             </p>
-            <button className="primary" onClick={() => mutate("reset")}>
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={() => mutate("reset")}
+            >
               Reset synthetic cases
             </button>
           </>

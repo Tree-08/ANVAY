@@ -1,32 +1,36 @@
-# Two-minute Anvay demonstration
+# Two-minute demonstration
 
-Before presenting, run `.\.venv\Scripts\python.exe -m anvay` from the project in PowerShell. On Linux run `.venv/bin/python -m anvay`. Open [Work queue](http://127.0.0.1:8013). For a fresh run, choose **Reset demo → Reset synthetic cases**. This replaces all changes inside the eleven synthetic cases. Independent local imports are preserved. Keep [charge-100.pdf](../samples/charge-100.pdf) handy.
+Start the app and open http://127.0.0.1:8013. For a fresh run choose **Reset demo**, then **Reset synthetic cases**. Imported local cases are kept. Have [charge-100.pdf](../samples/charge-100.pdf) ready.
 
-### 0:00–0:20 | Find the difference
+### 0:00 Find the difference
 
-Select **Start demo**. Kesar Textiles received USD 49,850 from Meridian Trading. Three invoices and shipping bills support USD 50,000. Select the centre group on the map to see the buyer’s advice, then **Overview**. Ask where the remaining USD 150 went. A bank charge and a short payment are both possible.
+Choose **Start demo**. Kesar Textiles received USD 49,850 from Meridian Trading against three invoices worth USD 50,000. USD 150 is unexplained. It could be a bank charge or a short payment, and Anvay does not guess.
 
-### 0:20–0:55 | Get proof
+### 0:20 Get proof
 
-Select **Request evidence → Simulate bank reply**. The request is local and the reply uses a real synthetic PDF. No email is sent. The totals change to USD 49,850 cash plus USD 150 documented fee, explaining USD 50,000 with zero gap. Select **View deduction source** to show the quoted amount and receipt reference. The charge belongs to the payment group. The invoice-level split is unknown.
+Choose **Request evidence**, then **Simulate bank reply**. No email is sent. The reply is a real PDF read by the same parser as an upload. The case now shows USD 49,850 cash plus a USD 150 documented fee.
 
-Select **Confirm match → PDF report**. The timeline records the decision locally. The report makes no regulatory change.
+Choose **View deduction source**. The exact values that prove the fee are highlighted in the document text. Choose **Confirm match**, then **PDF report**.
 
-### 0:55–1:30 | Show when to abstain
+### 0:55 Know when to stop
 
-Select **Work queue → Narmada Ceramics**. PAY-902 could cover INV-203 alone or INV-201 plus INV-202. Both equal USD 30,000. Neither is selected. Choose **Request evidence → Simulate buyer reply**. Advice names the pair. **Balance check** leaves INV-203 outstanding for USD 30,000. Confirm only if satisfied.
+Go to the work queue and open **Narmada Ceramics**. USD 30,000 fits INV-203 alone, or INV-201 with INV-202. Both options are shown and neither is selected. There is nothing to confirm or reject. Choose **Request evidence**, then **Simulate buyer reply**. The advice names the pair, and INV-203 stays outstanding.
 
-### 1:30–1:55 | Change the evidence
+### 1:30 Change the evidence
 
-Select **Reset demo → Reset synthetic cases → Start demo → Add evidence**. Drop [charge-100.pdf](../samples/charge-100.pdf), review its fields and choose **Commit reviewed fields**. USD 49,950 is explained and USD 50 stays open. The confirmation action stays unavailable. Repeating the file cannot increase the deduction. For a wrong-reference check, [charge-other.pdf](../samples/charge-other.pdf) names PAY-999 and has no effect.
+Reset, choose **Start demo**, then **Add evidence** and drop in charge-100.pdf. USD 50 stays unexplained. **Confirm match** is not offered. An analyst can only confirm with the USD 50 left open and a written reason.
 
-### 1:55–2:00 | Show the measurement
+### 1:50 Show the measurement
 
-Select **Performance**. Point out both proposal precision and recall, plus the deliberate search bound. These measurements are synthetic.
+Open **Performance** and point to the shared buyers table, including the wrong suggestions column.
 
-## Fallbacks and deeper checks
+## If a judge wants to push it
 
-- All demo advice PDFs contain text. If OCR is unavailable, use **Add evidence** with [charge-150.pdf](../samples/charge-150.pdf) or [advice-902.pdf](../samples/advice-902.pdf) on a fresh case. Neither requires OCR. If using a scan, manually review or transcribe fields.
-- **Surat Looms → Evidence** shows a dated FX source. Exclude the FX row to block the conversion. Restore it to recover the USD 1,080 proposal.
-- **Veda Engineering → Table** shows the three attributed cash allocations. **Rajkot Castings** has matching cash and a missing bill.
-- If the room has no network, the installed app, fonts, samples, parser, OCR and reports run on localhost. The first installation requires internet.
+- **Type in a fee.** Upload any image or unrelated PDF to Kesar Textiles and fill in a USD 150 fee by hand. The case shows **Unverified values** and the USD 150 stays unexplained.
+- **Upload the same charge twice.** The second copy is reported as already attached.
+- **Use a charge for another payment.** [charge-other.pdf](../samples/charge-other.pdf) names PAY-999 and has no effect.
+- **Pay through an agent.** Patan Crafts is in conflict because Delta Freight paid for Bright Goods. Add [relation-909.pdf](../samples/relation-909.pdf) to document the arrangement.
+- **Leave a balance open.** Indus Spices was paid USD 7,500 of USD 10,000. Choose **Confirm with open balance**.
+- **Remove the exchange rate.** In Surat Looms, exclude the FX row under Evidence. The match is withdrawn.
+
+Every sample PDF contains text, so the demonstration works without OCR and without a network connection.

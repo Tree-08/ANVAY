@@ -3,7 +3,7 @@ import pytest
 from anvay.files import OCR, parse, entries
 from anvay.fixtures import document, fixture, SAMPLES
 from anvay.domain import normalize
-from anvay.benchmark import evaluate
+from anvay.benchmark import crowd, evaluate
 
 
 @pytest.mark.parametrize("r", fixture("903"))
@@ -34,10 +34,20 @@ def test_scan(fmt):
 
 
 def test_benchmark(tmp_path):
-    result = evaluate(300, 417, tmp_path)
+    result = evaluate(300, 417, tmp_path, crowds=())
     assert result["count"] == sum(result["distribution"].values())
     assert result["engine"]["Ambiguity deferred"] == "100.00%"
     assert all(
         x not in (tmp_path / "records.json").read_text()
         for x in ["scenario", "truth", "gap", "ambiguous"]
+    )
+
+
+@pytest.mark.parametrize("books", [90, 12])
+def test_shared_buyers_do_not_silence_the_engine(books):
+    result = crowd(1500, 417, books)
+    assert result["engine"]["Referenced payments matched"] == "100.00%"
+    assert float(result["engine"]["Link recall"][:-1]) > 60
+    assert float(result["engine"]["Link recall"][:-1]) > float(
+        result["baseline"]["Link recall"][:-1]
     )

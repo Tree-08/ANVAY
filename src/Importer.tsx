@@ -92,6 +92,11 @@ export function Importer({
               ))}
             </div>
           )}
+          {c?.id === "909" && (
+            <a href="/samples/relation-909.pdf" download>
+              Payment agent authorisation
+            </a>
+          )}
           {c?.id === "902" && (
             <a href="/samples/advice-902.pdf" download>
               Buyer advice
@@ -104,8 +109,8 @@ export function Importer({
             {source.name} · {source.method}
           </h3>
           <p>
-            Check each row against the original. Corrections stay in the audit
-            trail.
+            Check each row against the original. A value the document does not
+            show needs your explanation before it counts.
           </p>
           {preview && (
             <img style={{ width: "100%" }} src={preview} alt="Uploaded scan" />
