@@ -33,7 +33,9 @@ def test_long_bundle():
         dict(p, amount="6250", refs="")
     ]
     r = reconcile(map(normalize, data))
-    assert not r["links"] and r["incomplete"] and r["flags"]
+    # The amount fits, but five invoices without a reference is only a hypothesis.
+    assert not r["links"] and r["status"] == "Ambiguous"
+    assert len(r["alternatives"][0]["links"][0]["refs"]) == 5
 
 
 def test_multiple_bills_and_discount():

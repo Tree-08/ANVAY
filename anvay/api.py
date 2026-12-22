@@ -1,4 +1,4 @@
-import json, os, sqlite3, uuid
+import json, logging, os, sqlite3, uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7,15 +7,21 @@ from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, ConfigDict
-from .domain import FIELDS
-from .files import parse, entries, OCR
+from .domain import FIELDS, money, unique
+from .files import parse, entries, inspect, OCR
 from .engine import reconcile
 from .fixtures import CASES, ROOT, SAMPLES
 from .reports import report
 
 app = FastAPI(title="Anvay · local reconciliation")
 DB = Path(os.environ.get("ANVAY_DB", ROOT / "local" / "book.sqlite"))
+SCHEMA = 2  # raise when stored results need recomputing
+STAGED = 40  # uploads waiting for review
+HOSTS = os.environ.get("ANVAY_HOSTS", "127.0.0.1,localhost,testserver").split(",")
+# A page on another site cannot reach the local ledger by renaming itself.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
 
 
 def token():
@@ -32,6 +38,12 @@ async def malformed(_, exc):
     return JSONResponse({"detail": "Check the request fields and revision"}, 422)
 
 
+@app.exception_handler(Exception)
+async def unexpected(_, exc):
+    logging.getLogger("anvay").error("Unhandled %s", type(exc).__name__)
+    return JSONResponse({"detail": "Unexpected error. Nothing was saved."}, 500)
+
+
 @app.middleware("http")
 async def sizes(request: Request, call_next):
     if request.method == "POST":
@@ -40,7 +52,7 @@ async def sizes(request: Request, call_next):
             return JSONResponse(
                 {"detail": "Request exceeds 4 MB or has no length"}, 413
             )
-        if request.headers.get("sec-fetch-site") == "cross-site":
+        if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
             return JSONResponse({"detail": "Use the local workspace"}, 403)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -53,11 +65,12 @@ def fresh(key, demo):
 
 
 def update(c):
-    records = entries(c["docs"])
+    stated = entries(c["docs"])
+    records, _ = unique(stated)
     if len(records) > 200:
         raise ValueError("Maximum 200 records per case")
     c["records"] = [e.dump() for e in records]
-    c["result"] = reconcile(records)
+    c["result"] = reconcile(stated)
     c["title"] = next((e.exporter for e in records if e.exporter), "Imported evidence")
     c["buyer"] = next(
         (e.buyer for e in records if e.buyer),
@@ -79,6 +92,26 @@ def event(c, text, role="Analyst"):
 
 def save(db, c):
     db.execute("INSERT OR REPLACE INTO cases VALUES(?,?)", (c["id"], json.dumps(c)))
+
+
+def upgrade(db):
+    """Bring cases stored by an earlier version up to the current result shape."""
+    for (body,) in db.execute("SELECT body FROM cases").fetchall():
+        c = json.loads(body)
+        stored = c["result"]
+        try:
+            update(c)
+        except ValueError:
+            # A record the current rules refuse. Show it as stored.
+            c["result"] = reconcile([])
+            c["decision"] = c["decision"] or "Rejected"
+        if c["decision"]:
+            # Keep the decided amounts. Only fill in fields that did not exist.
+            c["result"] = {**c["result"], "confirm": "", **stored}
+            for o in c["result"]["links"]:
+                for k, v in dict(open=0, fee_vouched=0, interchangeable=False).items():
+                    o.setdefault(k, v)
+        save(db, c)
 
 
 def attach(db, c, name, data):
@@ -105,6 +138,29 @@ def seed(db):
     )
 
 
+def prepared():
+    if not DB.exists():
+        return False
+    db = sqlite3.connect(DB, timeout=10)
+    try:
+        return db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA
+    finally:
+        db.close()
+
+
+@contextmanager
+def reading():
+    """Read without the write lock. The first call creates or upgrades the ledger."""
+    if not prepared():
+        with transaction():
+            pass
+    db = sqlite3.connect(DB, timeout=10)
+    try:
+        yield db
+    finally:
+        db.close()
+
+
 @contextmanager
 def transaction():
     DB.parent.mkdir(parents=True, exist_ok=True)
@@ -121,6 +177,9 @@ def transaction():
         db.execute("DELETE FROM staged WHERE created < unixepoch()-1800")
         if not db.execute("SELECT 1 FROM cases LIMIT 1").fetchone():
             seed(db)
+        elif db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA:
+            upgrade(db)
+        db.execute(f"PRAGMA user_version={SCHEMA}")
         yield db
         db.commit()
     finally:
@@ -138,7 +197,8 @@ def read(db, key, version=None):
 
 
 def protect(db, c):
-    ids = {(e["kind"], e["id"]) for e in c["records"]}
+    # A relation describes two companies and may support many cases.
+    ids = {(e["kind"], e["id"]) for e in c["records"] if e["kind"] != "relation"}
     for (body,) in db.execute("SELECT body FROM cases WHERE id!=?", (c["id"],)):
         other = json.loads(body)
         if other["demo"] == c["demo"] and ids.intersection(
@@ -154,7 +214,7 @@ def protect(db, c):
 
 @app.get("/api/cases")
 def cases():
-    with transaction() as db:
+    with reading() as db:
         return dict(
             cases=[
                 json.loads(row[0])
@@ -167,7 +227,7 @@ def cases():
 
 @app.get("/api/cases/{key}")
 def detail(key: str):
-    with transaction() as db:
+    with reading() as db:
         return read(db, key)
 
 
@@ -193,10 +253,16 @@ def stage(file: UploadFile):
             else "Unable to parse document. Check format and contents.",
         ) from None
     nonce = token()
+    for row in doc["rows"]:
+        inspect(row)
     with transaction() as db:
         db.execute(
             "INSERT INTO staged VALUES(?,?,?,unixepoch())",
             (nonce, json.dumps(doc), data),
+        )
+        db.execute(
+            "DELETE FROM staged WHERE rowid NOT IN (SELECT rowid FROM staged ORDER BY rowid DESC LIMIT ?)",
+            (STAGED,),
         )
     return dict(token=nonce, doc=doc)
 
@@ -209,6 +275,7 @@ class Change(BaseModel):
         "correct",
         "exclude",
         "restore",
+        "vouch",
         "request",
         "simulate",
         "confirm",
@@ -221,12 +288,14 @@ class Change(BaseModel):
     index: int = Field(default=0, ge=0, lt=80)
     rows: list[dict[str, str]] = Field(default_factory=list, max_length=80)
     note: str = Field(default="", max_length=250)
+    accept_open: bool = False
 
 
 @app.post("/api/cases/{key}")
 def change(key: str, body: Change):
     """Use key 'new' for a local case. Every change to an existing case requires the current version."""
     act = body.action
+    body.note = body.note.strip()
     with transaction() as db:
         c = (
             fresh("L-" + token()[:8], False)
@@ -244,8 +313,20 @@ def change(key: str, body: Change):
             c["decision"] = ""
             update(c)
         elif act in ("confirm", "reject"):
-            if act == "confirm" and old["status"] != "Ready for review":
-                raise HTTPException(409, "Resolve exceptions before confirming")
+            if act == "reject" and not old["links"]:
+                raise HTTPException(409, "There is no proposal to reject")
+            left = " and ".join(
+                f"{old['currency']} {money(old[k])} {word}"
+                for k, word in (("gap", "unexplained"), ("unapplied", "unapplied"))
+                if old[k]
+            )
+            if act == "confirm":
+                if not old["confirm"]:
+                    raise HTTPException(409, "Resolve exceptions before confirming")
+                if old["confirm"] == "partial" and not (body.accept_open and body.note):
+                    raise HTTPException(
+                        409, f"Confirming leaves {left}. Accept this and give a reason."
+                    )
             c["decision"] = "Confirmed" if act == "confirm" else "Rejected"
             old["status"] = c["decision"]
             old["action"] = "View local decision"
@@ -255,6 +336,7 @@ def change(key: str, body: Change):
                 + ", ".join(
                     o["receipt"] + " to " + " + ".join(o["refs"]) for o in old["links"]
                 )
+                + (" · leaves " + left if left and act == "confirm" else "")
             )
             c["request"] = ""
         elif act == "request":
@@ -273,18 +355,23 @@ def change(key: str, body: Change):
                 sample(db, c, name)
                 role = ("Bank" if key == "901" else "Buyer") + " (simulation)"
                 text = "Provided " + name
-            if act in ("exclude", "restore"):
+            if act in ("exclude", "restore", "vouch"):
                 doc = next((d for d in c["docs"] if d["digest"] == body.digest), None)
                 if not doc or body.index >= len(doc["rows"]):
                     raise HTTPException(404, "Source row missing")
                 row = doc["rows"][body.index]
-                row["excluded"] = act == "exclude"
-                text = (
-                    ("Excluded " if row["excluded"] else "Restored ")
-                    + doc["name"]
-                    + " · "
-                    + row["where"]
-                )
+                place = doc["name"] + " · " + row["where"]
+                if act == "vouch":
+                    typed = inspect(row)
+                    if not typed:
+                        raise HTTPException(409, "Every value is already in the source")
+                    if not body.note:
+                        raise HTTPException(409, "Say how you checked these values")
+                    row["vouched"] = True
+                    text = f"Vouched for {', '.join(typed)} in {place}"
+                else:
+                    row["excluded"] = act == "exclude"
+                    text = ("Excluded " if row["excluded"] else "Restored ") + place
             if act in ("import", "correct"):
                 if act == "import":
                     row = db.execute(
@@ -297,7 +384,7 @@ def change(key: str, body: Change):
                     doc = json.loads(row[0])
                     db.execute("DELETE FROM staged WHERE token=?", (body.token,))
                     if any(d["digest"] == doc["digest"] for d in c["docs"]):
-                        return c
+                        return {**c, "notice": doc["name"] + " is already attached"}
                     db.execute(
                         "INSERT OR IGNORE INTO blobs VALUES(?,?)",
                         (doc["digest"], row[1]),
@@ -317,6 +404,8 @@ def change(key: str, body: Change):
                     for k in sorted(set(prev) | set(edits)):
                         if prev.get(k, "") != edits.get(k, ""):
                             text += f" · {r['where']} {k} {prev.get(k, '')} → {edits.get(k, '')}"
+                    if edits != prev:
+                        r.pop("vouched", None)
                     r["edited"] = edits
             if len(c["docs"]) > 40:
                 raise ValueError("Limit of 40 documents per case")
@@ -324,8 +413,6 @@ def change(key: str, body: Change):
             protect(db, c)
             r = c["result"]
             if old and (old["gap"], old["status"]) != (r["gap"], r["status"]):
-                from .domain import money
-
                 text += f" · {old['status']} → {r['status']} · gap {money(old['gap'])} → {money(r['gap'])}"
             if act == "simulate" or r["status"] == "Ready for review":
                 c["request"] = ""
@@ -340,7 +427,7 @@ def change(key: str, body: Change):
 
 @app.get("/api/cases/{key}/evidence/{digest}")
 def evidence(key: str, digest: str):
-    with transaction() as db:
+    with reading() as db:
         doc = next((d for d in read(db, key)["docs"] if d["digest"] == digest), None)
         if not doc:
             raise HTTPException(404, "No such evidence")
@@ -358,7 +445,7 @@ def evidence(key: str, digest: str):
 
 @app.get("/api/cases/{key}/report/{fmt}")
 def export(key: str, fmt: Literal["pdf", "csv"]):
-    with transaction() as db:
+    with reading() as db:
         c = read(db, key)
     return Response(
         report(c, fmt),

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfReader
 from anvay import api
 from anvay.files import entries, parse
-from anvay.domain import normalize, cents
+from anvay.domain import normalize, cents, unique
 from anvay.engine import reconcile
 from anvay.fixtures import CASES, SAMPLES, fixture, csv_bytes
 
@@ -18,9 +18,8 @@ def client(tmp_path, monkeypatch):
 
 
 def book(k, *names):
-    return entries(
-        [parse(n, (SAMPLES / n).read_bytes()) for n in [f"case-{k}.csv", *names]]
-    )
+    names = [f"case-{k}.csv", *names]
+    return unique(entries([parse(n, (SAMPLES / n).read_bytes()) for n in names]))[0]
 
 
 @pytest.mark.parametrize("k", CASES)
@@ -86,8 +85,9 @@ def test_overlap():
     rows[-1]["refs"] = ""
     r = reconcile(list(map(normalize, rows)))
     assert r["links"][0]["receipt"] == "PAY-903" and r["unapplied"] == 125000
-    with pytest.raises(ValueError):
-        reconcile([*book("903"), normalize(dict(rows[-2], amount="101"))])
+    r = reconcile([*book("903"), normalize(dict(rows[-2], amount="101"))])
+    assert r["status"] == "Conflict" and not r["links"]
+    assert "amount" in r["flags"][0]
     with pytest.raises(ValueError):
         cents("11.111")
 
@@ -154,6 +154,7 @@ def test_custom_import(client):
         client, new, "../unknown.csv", raw, lambda rows: rows[0].update(amount="1300")
     ).json()
     assert c["result"]["gap"] == 5000 and "1250.00" in c["events"][0]["text"]
+    assert c["result"]["status"] == "Unverified values"
     assert upload(client, new, "again.csv", raw).status_code == 409
     d = c["docs"][0]
     c = change(

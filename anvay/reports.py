@@ -3,26 +3,32 @@ from reportlab.pdfgen.canvas import Canvas
 from .domain import money
 
 
+def standing(c):
+    r = c["result"]
+    if c["decision"] == "Rejected":
+        return "Proposal declined locally · nothing committed"
+    if c["decision"] != "Confirmed":
+        return "Pending · proposals only"
+    left = [
+        f"{r['currency']} {money(r[k])} {word}"
+        for k, word in (("gap", "unexplained"), ("unapplied", "unapplied"))
+        if r[k]
+    ]
+    return "Committed locally" + (" · open " + " and ".join(left) if left else "")
+
+
 def lines(c):
     r = c["result"]
     cur = r["currency"]
     yield "Anvay", "Synthetic demo data" if c["demo"] else "Local import"
     yield "Case", c["id"] + " / " + c["title"]
-    yield (
-        "Decision",
-        r["status"]
-        + " / "
-        + (
-            "Committed locally"
-            if c["decision"] == "Confirmed"
-            else "Pending · proposals only"
-        ),
-    )
+    yield "Decision", r["status"] + " / " + standing(c)
     yield "Revision", c["version"]
     for key in (
         "net",
         "gross",
         "fee",
+        "fee_vouched",
         "discount",
         "explained",
         "gap",
@@ -30,7 +36,9 @@ def lines(c):
         "outstanding",
     ):
         yield (
-            key.title(),
+            {"fee": "Fees", "fee_vouched": "Fees vouched by analyst"}.get(
+                key, key.title()
+            ),
             (r["base"] if key == "outstanding" else cur) + " " + money(r[key]),
         )
     for o in r["links"]:
@@ -46,7 +54,9 @@ def lines(c):
         )
         for i, v in o["cash"].items():
             yield "Cash to " + i, cur + " " + money(v)
-        if not o["cash"]:
+        if o["interchangeable"]:
+            yield "Group", "Pairing shown for display only"
+        elif not o["cash"]:
             yield "Group", "Invoice-level split unknown"
     for a in r["alternatives"]:
         yield (
@@ -55,16 +65,24 @@ def lines(c):
                 o["receipt"] + " -> " + " + ".join(o["refs"]) for o in a["links"]
             ),
         )
-    for k in ("missing", "unused", "flags", "notes"):
+    for k, label in (
+        ("missing", "Missing bill"),
+        ("unused", "Unpaid invoice"),
+        ("unmatched", "Unmatched receipt"),
+        ("flags", "Conflict"),
+        ("limits", "Search limit"),
+        ("warnings", "Warning"),
+        ("notes", "Note"),
+    ):
         for v in r[k]:
-            yield k.title(), v
+            yield label, v
     for e in c["records"]:
         yield (
             e["kind"] + " " + e["id"],
             " | ".join(
                 f"{k}={money(v) if k == 'amount' else v}"
                 for k, v in e.items()
-                if v and k not in ("kind", "id")
+                if v and k not in ("kind", "id", "entered", "vouched")
             ),
         )
     for d in c["docs"]:
@@ -74,6 +92,14 @@ def lines(c):
                 ("Excluded " if row.get("excluded") else "") + row["where"],
                 row["quote"],
             )
+            for k, how in row.get("origin", {}).items():
+                if how in ("changed", "missing"):
+                    used = row.get("edited", row["raw"]).get(k, "") or "blank"
+                    yield (
+                        "Entered " + k,
+                        f"{used} / source says {row['raw'].get(k) or 'nothing'}"
+                        + (" / vouched" if row.get("vouched") else " / not vouched"),
+                    )
     for e in c["events"]:
         yield e["at"], e["role"] + " / " + e["text"]
     yield (

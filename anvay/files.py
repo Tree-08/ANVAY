@@ -1,15 +1,19 @@
 """Read structured documents without consulting filenames for values."""
 
 import csv, io, re, hashlib
+from dataclasses import replace
 from functools import lru_cache
 from importlib.util import find_spec
 from threading import Lock
+from time import monotonic
 from PIL import Image
 from pypdf import PdfReader
-from .domain import FIELDS, normalize, unique
+from .domain import AMOUNT, CURRENCIES, FIELDS, cents, normalize
 
 OCR = bool(find_spec("rapidocr_onnxruntime") and find_spec("pypdfium2"))
 lock = Lock()
+PAGE_BYTES = 1_000_000  # decompressed drawing instructions per page
+PAGE_SECONDS = 5
 
 
 @lru_cache
@@ -28,6 +32,40 @@ def scan(img):
     with lock:
         lines, _ = recognizer()(img.convert("RGB"))
     return "\n".join(x[1] for x in lines or [])
+
+
+def drawing_bytes(page):
+    """Decompressed instruction size, including nested forms, before parsing any."""
+    contents = page.get("/Contents")
+    contents = contents.get_object() if contents is not None else None
+    parts = contents if isinstance(contents, list) else [contents]
+    total = sum(len(p.get_object().get_data()) for p in parts if p is not None)
+    todo, seen = [page.get("/Resources")], set()
+    while todo and total <= PAGE_BYTES:
+        resources = todo.pop()
+        resources = resources.get_object() if resources is not None else {}
+        forms = resources.get("/XObject")
+        for ref in (forms.get_object() if forms is not None else {}).values():
+            form = ref.get_object()
+            if id(form) in seen or form.get("/Subtype") != "/Form":
+                continue
+            seen.add(id(form))
+            total += len(form.get_data())
+            todo.append(form.get("/Resources"))
+    return total
+
+
+def page_text(page):
+    """Extract text within a size and time budget, a small file can expand hugely."""
+    if drawing_bytes(page) > PAGE_BYTES:
+        raise ValueError("PDF page is too complex to read safely")
+    deadline = monotonic() + PAGE_SECONDS
+
+    def watch(*_):
+        if monotonic() > deadline:
+            raise ValueError("PDF page took too long to read")
+
+    return page.extract_text(visitor_operand_before=watch).strip()
 
 
 def parse(name, data):
@@ -52,12 +90,14 @@ def parse(name, data):
                 raise ValueError("CSV column count mismatch")
             if len(rows) >= 80:
                 raise ValueError("Maximum 80 records per document")
+            quote, spans = "", {}
+            for k, v in d.items():
+                if v:
+                    quote += (" · " if quote else "") + k + "="
+                    spans[k] = [len(quote), len(quote) + len(v)]
+                    quote += v
             rows.append(
-                dict(
-                    raw=d,
-                    where=f"Row {reader.line_num}",
-                    quote=" · ".join(f"{k}={v}" for k, v in d.items() if v),
-                )
+                dict(raw=d, where=f"Row {reader.line_num}", quote=quote, spans=spans)
             )
     else:
         pages = []
@@ -66,7 +106,7 @@ def parse(name, data):
             if pdf.is_encrypted or not 1 <= len(pdf.pages) <= 6:
                 raise ValueError("Use an unencrypted PDF of 1–6 pages")
             for n, page in enumerate(pdf.pages):
-                body = page.extract_text().strip()
+                body = page_text(page)
                 method1 = "PDF text"
                 if not body:
                     method1 = "OCR" if OCR else "Manual"
@@ -91,8 +131,11 @@ def parse(name, data):
         for n, (body, m) in enumerate(pages, 1):
             if len(body) > 12000:
                 raise ValueError("Too much text on page")
-            fields = {}
-            for line in body.splitlines():
+            fields, spans = {}, {}
+            position = 0
+            for full in body.splitlines(keepends=True):
+                line, start = full.rstrip("\r\n"), position
+                position += len(full)
                 match = re.match(r"^\s*([A-Za-z_ ]+?)\s*[:：]\s*(.+)$", line)
                 if not match:
                     continue
@@ -113,15 +156,20 @@ def parse(name, data):
                     raise ValueError("Repeated field on page · use one record per page")
                 if key in {"kind"} | set(" ".join(FIELDS.values()).split()):
                     fields[key] = match[2].strip()
+                    begin = start + match.start(2)
+                    spans[key] = [begin, begin + len(fields[key])]
             if (
                 fields.get("kind", "").lower() == "receipt"
                 and "receipt" in fields
                 and "id" not in fields
             ):
                 fields["id"] = fields.pop("receipt")
+                spans["id"] = spans.pop("receipt")
             if not fields and m == "PDF text":
                 raise ValueError("No supported fields found in PDF")
-            rows.append(dict(raw=fields, where=f"Page {n} · {m}", quote=body))
+            rows.append(
+                dict(raw=fields, where=f"Page {n} · {m}", quote=body, spans=spans)
+            )
     if not rows:
         raise ValueError("No records found")
     return dict(
@@ -129,10 +177,92 @@ def parse(name, data):
     )
 
 
+# Digits inside an ID, a date or a longer number are not an amount.
+STATED = re.compile(
+    r"(?:(?<![\w.,/-])|(?<=" + r")|(?<=".join(sorted(CURRENCIES)) + r"))"
+    rf"{AMOUNT}(?![\w]|[.,/-][0-9])"
+)
+
+
+def locate(key, value, quote):
+    """Find where the document itself states a typed value. None if it does not."""
+    if key == "amount":
+        for m in STATED.finditer(quote):
+            try:
+                if cents(m[0]) == cents(value):
+                    return [[m.start(), m.end()]]
+            except ValueError:
+                continue
+        return None
+    parts = re.split(r"[,|;=]", value) if key in ("refs", "bills", "allocations") else [value]
+    spans = []
+    for part in parts:
+        if key == "allocations" and re.fullmatch(AMOUNT, part.strip()):
+            found = locate("amount", part.strip(), quote)
+            if not found:
+                return None
+            spans += found
+            continue
+        words = r"\s+".join(re.escape(w) for w in part.split())
+        m = words and re.search(rf"(?<![\w-]){words}(?![\w-])", quote, re.IGNORECASE)
+        if not m:
+            return None
+        spans.append([m.start(), m.end()])
+    return spans
+
+
+def same(key, a, b):
+    if " ".join(a.split()).casefold() == " ".join(b.split()).casefold():
+        return True
+    try:
+        return key == "amount" and cents(a.strip()) == cents(b.strip())
+    except ValueError:
+        return False
+
+
+def inspect(row):
+    """Compare the values in use with the document. Record origin and position.
+
+    source   read from a labelled field
+    found    typed by the analyst, and the document states the same value
+    changed  the document states something else
+    missing  the document does not state it
+    """
+    raw, used = row["raw"], row.get("edited", row["raw"])
+    origin, marks = {}, {}
+    for k, v in used.items():
+        if not v.strip():
+            continue
+        stated = raw.get(k, "").strip()
+        if stated and same(k, stated, v):
+            origin[k] = "source"
+            if k in row.get("spans", {}):
+                marks[k] = [row["spans"][k]]
+        elif stated:
+            origin[k] = "changed"
+        else:
+            marks[k] = locate(k, v, row["quote"])
+            # Kind and type classify a document. They are choices, not facts in it.
+            origin[k] = "found" if marks[k] or k in ("kind", "type") else "missing"
+            if not marks[k]:
+                del marks[k]
+    for k, v in raw.items():
+        if v.strip() and k not in origin and used.get("kind", "").lower() == raw.get(
+            "kind", ""
+        ).lower():
+            origin[k] = "changed"
+    row["origin"], row["marks"] = origin, marks
+    return tuple(sorted(k for k, o in origin.items() if o in ("changed", "missing")))
+
+
 def entries(docs):
-    return unique(
-        normalize(row.get("edited", row["raw"]))
-        for doc in docs
-        for row in doc["rows"]
-        if not row.get("excluded")
-    )
+    out = []
+    for doc in docs:
+        for row in doc["rows"]:
+            entered = inspect(row)
+            if not row.get("excluded"):
+                e = normalize(row.get("edited", row["raw"]))
+                out.append(
+                    replace(e, entered=entered, vouched=bool(row.get("vouched")))
+                )
+    return out

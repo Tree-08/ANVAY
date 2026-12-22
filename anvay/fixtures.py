@@ -153,6 +153,16 @@ def generate():
                 source=f"USD {v}.00 deducted from PAY-{p} for bank charges",
             ),
         )
+    files["relation-909.pdf"] = document(
+        "Payment agent authorisation",
+        dict(
+            kind="relation",
+            id="REL-909",
+            payer="Delta Freight",
+            buyer="Bright Goods",
+            source="Bright Goods authorises Delta Freight to pay INV-901",
+        ),
+    )
     for r in fixture("903"):
         files[r["kind"] + ".pdf"] = document("Export settlement record", r)
     for k, fields in FIELDS.items():
